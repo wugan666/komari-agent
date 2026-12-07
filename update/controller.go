@@ -14,10 +14,12 @@ import (
 	"github.com/komari-monitor/komari-agent/dnsresolver"
 )
 
-// The panel this agent reports to already has full control of the agent, so
-// it is also the preferred source of agent binaries: it serves the build it
-// was released with under /download/agent. GitHub is only consulted when the
-// panel does not host a binary for this platform.
+// A panel that is allowed remote control already has full control of the
+// agent, so it is also the preferred source of agent binaries: it serves the
+// build it was released with under /download/agent. GitHub is consulted when
+// the panel does not host a binary for this platform, when the endpoint is not
+// HTTPS, and always when remote control is disabled: such a node does not let
+// its panel run code, so the panel must not be able to replace the binary.
 
 const controllerAssetID = int64(-1)
 
@@ -28,7 +30,7 @@ var (
 
 func controllerBase() string {
 	endpoint := strings.TrimRight(strings.TrimSpace(pkgflags.GlobalConfig.Endpoint), "/")
-	if !strings.HasPrefix(endpoint, "https://") && !strings.HasPrefix(endpoint, "http://") {
+	if pkgflags.GlobalConfig.DisableWebSsh || !strings.HasPrefix(endpoint, "https://") {
 		return ""
 	}
 	return endpoint + "/download/agent"
@@ -40,7 +42,8 @@ func controllerGet(url string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "komari-agent")
-	resp, err := dnsresolver.GetHTTPClient(60 * time.Second).Do(req)
+	// Always verify the certificate here, even with --ignore-unsafe-cert.
+	resp, err := dnsresolver.GetVerifiedHTTPClient(60 * time.Second).Do(req)
 	if err != nil {
 		return nil, err
 	}
