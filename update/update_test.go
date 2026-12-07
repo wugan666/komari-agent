@@ -504,8 +504,8 @@ func TestVerifyAssetDigest(t *testing.T) {
 	}
 
 	asset.Digest = ""
-	if err := verifyAssetDigest(asset, data); err != nil {
-		t.Fatalf("verifyAssetDigest() without digest should only warn, got %v", err)
+	if err := verifyAssetDigest(asset, data); err == nil {
+		t.Fatal("verifyAssetDigest() without digest should refuse the asset")
 	}
 
 	asset.Digest = "sha512:" + strings.Repeat("0", 128)

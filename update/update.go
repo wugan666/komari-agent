@@ -468,11 +468,10 @@ func downloadAsset(client *http.Client, owner, repo string, asset githubReleaseA
 }
 
 // verifyAssetDigest 用 GitHub Releases API 返回的 digest 校验下载内容。
-// 老资产可能没有 digest，此时只告警并放行；digest 存在但不匹配则拒绝安装。
+// 没有 digest 或 digest 不匹配都拒绝安装：更新包以 root 运行，不能只靠传输层。
 func verifyAssetDigest(asset githubReleaseAsset, data []byte) error {
 	if asset.Digest == "" {
-		log.Printf("WARNING: release asset %s has no digest; skipping integrity check", asset.Name)
-		return nil
+		return fmt.Errorf("release asset %s has no digest; refusing to install it", asset.Name)
 	}
 	algorithm, want, found := strings.Cut(asset.Digest, ":")
 	if !found || !strings.EqualFold(algorithm, "sha256") {
