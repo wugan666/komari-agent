@@ -194,6 +194,19 @@ unit_arg() {
     }'
 }
 
+# The token of a unit: from its arguments, or from the root-only config file
+# that agents 2.0.6+ move it into.
+unit_token() {
+    value=$(unit_arg "$1" -t --token)
+    if [ -z "$value" ]; then
+        config=$(unit_arg "$1" --config --config)
+        if [ -n "$config" ] && [ -f "$config" ]; then
+            value=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' "$config" | head -n 1)
+        fi
+    fi
+    printf '%s' "$value"
+}
+
 # Several agents can share one machine as long as each has its own service
 # name. Refuse to silently take over a service that reports to another panel.
 check_panel_conflict() {
@@ -221,7 +234,7 @@ remove_duplicate_agents() {
         if [ ! -f "$unit" ] || [ "$unit" = "/etc/systemd/system/${service_name}.service" ]; then
             continue
         fi
-        if [ "$(unit_arg "$unit" -t --token)" != "$new_token" ]; then
+        if [ "$(unit_token "$unit")" != "$new_token" ]; then
             continue
         fi
         other_endpoint=$(unit_arg "$unit" -e --endpoint)
