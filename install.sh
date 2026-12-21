@@ -46,6 +46,7 @@ install_version="" # New parameter for specifying version
 install_dir_specified=false
 force_replace=false
 release_repository="wugan666/komari-agent"
+agent_variant="go" # go: full agent; rust: slim Linux agent (metrics and ping only)
 service_user="${SUDO_USER:-$(id -un)}"
 user_service=false
 
@@ -106,6 +107,10 @@ while [ $# -gt 0 ]; do
         --install-no-mirror) # 默认已禁用自动镜像，保留原有安装参数。
             shift
             ;;
+        --install-variant)
+            agent_variant="$2"
+            shift 2
+            ;;
         --install*)
             log_warning "Unknown install parameter: $1"
             shift
@@ -120,6 +125,23 @@ done
 
 # Remove leading space from komari_args if present
 komari_args="${komari_args# }"
+
+case "$agent_variant" in
+    go) ;;
+    rust)
+        if [ "$os_name" != "linux" ]; then
+            log_error "The Rust agent (--install-variant rust) supports Linux only"
+            exit 1
+        fi
+        if [ "$release_repository" = "wugan666/komari-agent" ]; then
+            release_repository="wugan666/komari-agent-rs"
+        fi
+        ;;
+    *)
+        log_error "Unknown --install-variant: $agent_variant (expected go or rust)"
+        exit 1
+        ;;
+esac
 
 # A direct, unprivileged installation belongs entirely to the invoking user.
 if [ "$EUID" -ne 0 ] && [ "$install_dir_specified" = false ]; then
@@ -153,6 +175,7 @@ log_config "  Service user: ${GREEN}$service_user${NC}"
 log_config "  Install directory: ${GREEN}$target_dir${NC}"
 log_config "  GitHub proxy: ${GREEN}${github_proxy:-(direct)}${NC}"
 log_config "  Release repository: ${GREEN}$release_repository${NC}"
+log_config "  Agent variant: ${GREEN}$agent_variant${NC}"
 if [ -n "$github_proxy" ]; then
     case "$github_proxy" in
         https://*) github_proxy=${github_proxy%/} ;;
@@ -377,6 +400,13 @@ case $arch in
     loongarch64|loong64)
         arch="loong64"
         ;;
+    riscv64)
+        if [ "$os_name" != "linux" ]; then
+            log_error "riscv64 is supported on Linux only"
+            exit 1
+        fi
+        arch="riscv64"
+        ;;
     i386|i686)
         # x86 (32-bit) support
         case $os_name in
@@ -409,6 +439,9 @@ esac
 log_info "Detected OS: ${GREEN}$os_name${NC}, Architecture: ${GREEN}$arch${NC}"
 
 file_name="komari-agent-${os_name}-${arch}"
+if [ "$agent_variant" = "rust" ]; then
+    file_name="komari-agent-rs-${os_name}-${arch}"
+fi
 if [ "$os_name" = "windows" ]; then
     file_name="${file_name}.exe"
 fi
@@ -514,7 +547,11 @@ if [ -n "${KOMARI_DL_BASE:-}" ]; then
         http://*) log_warning "KOMARI_DL_BASE is not HTTPS; the install package is fetched over plain HTTP." ;;
         *) log_error "KOMARI_DL_BASE must be an http(s) URL: $dl_base"; exit 1 ;;
     esac
-    version_to_install=$(curl -fsSL --connect-timeout 15 --max-time 30 "$dl_base/VERSION" 2>/dev/null | tr -dc 'A-Za-z0-9._+-')
+    version_file="VERSION"
+    if [ "$agent_variant" = "rust" ]; then
+        version_file="VERSION-rs"
+    fi
+    version_to_install=$(curl -fsSL --connect-timeout 15 --max-time 30 "$dl_base/$version_file" 2>/dev/null | tr -dc 'A-Za-z0-9._+-')
     [ -n "$version_to_install" ] || version_to_install="bundled"
     download_url="$dl_base/$file_name"
     log_info "Install source: ${CYAN}$dl_base${NC} (controller, no GitHub)"
