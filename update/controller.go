@@ -1,10 +1,12 @@
 package update
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"runtime"
 	"strings"
@@ -110,4 +112,31 @@ func downloadControllerAsset(asset githubReleaseAsset) ([]byte, error) {
 		return nil, fmt.Errorf("empty agent binary")
 	}
 	return data, nil
+}
+
+// downloadControllerAssetToTempFile stages the panel-hosted binary next to the
+// executable, like GitHub assets, so the digest check and atomic apply share
+// one path.
+func downloadControllerAssetToTempFile(asset githubReleaseAsset, dir string) (*os.File, string, [sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	data, err := downloadControllerAsset(asset)
+	if err != nil {
+		return nil, "", sum, err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".komari-update-*")
+	if err != nil {
+		return nil, "", sum, fmt.Errorf("create temp update file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, "", sum, fmt.Errorf("write temp update file: %w", err)
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return nil, "", sum, fmt.Errorf("rewind temp update file: %w", err)
+	}
+	return tmpFile, tmpPath, sha256.Sum256(data), nil
 }

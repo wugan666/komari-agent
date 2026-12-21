@@ -74,7 +74,7 @@ func GenerateReport() []byte {
 	message := ""
 	data := report{}
 
-	cpuUsage := unit.CPUUsage()
+	cpuUsage := unit.CpuUsage()
 	if cpuUsage <= 0.001 {
 		cpuUsage = 0.001
 	}

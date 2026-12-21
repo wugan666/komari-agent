@@ -4,13 +4,24 @@
 package monitoring
 
 import (
-	"io"
 	"os"
 )
 
 // ProcessCount returns the number of running processes
 func ProcessCount() (count int) {
 	return processCountLinux()
+}
+
+func isAllASCIIDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // processCountLinux counts processes by reading /proc directory
@@ -23,37 +34,23 @@ func processCountLinux() (count int) {
 		}
 	}
 
-	dir, err := os.Open(procDir)
+	f, err := os.Open(procDir)
 	if err != nil {
 		return 0
 	}
-	defer dir.Close()
-	// Only names are needed. Read in bounded chunks without DirEntry creation,
-	// metadata reads, integer parsing errors, or sorting every process.
+	defer f.Close()
+
 	for {
-		names, err := dir.Readdirnames(256)
+		names, readErr := f.Readdirnames(256)
 		for _, name := range names {
-			if isProcessID(name) {
+			if isAllASCIIDigits(name) {
 				count++
 			}
 		}
-		if err == io.EOF {
-			return count
-		}
-		if err != nil {
-			return 0
+		if readErr != nil {
+			break
 		}
 	}
-}
 
-func isProcessID(name string) bool {
-	if name == "" {
-		return false
-	}
-	for i := range name {
-		if name[i] < '0' || name[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return count
 }

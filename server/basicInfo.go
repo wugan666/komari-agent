@@ -14,7 +14,7 @@ var flags = pkg_flags.GlobalConfig
 var basicInfoMu sync.Mutex
 
 func DoUploadBasicInfoWorks() {
-	ticker := time.NewTicker(time.Duration(max(1, flags.InfoReportInterval)) * time.Minute)
+	ticker := time.NewTicker(time.Duration(minPositiveInterval(flags.InfoReportInterval)) * time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
 		err := uploadBasicInfo()

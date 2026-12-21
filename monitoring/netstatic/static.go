@@ -64,9 +64,60 @@ var (
 	// 内存持久区（与文件内容一致，但仅在启动、保存、停止时与磁盘交互）
 	store NetStatic
 
-	// 上次采集到的累计字节数（用于计算 delta）
-	lastCounters = map[string]struct{ Tx, Rx uint64 }{}
+	// 上次采集到的累计字节数（用于计算 delta，带瞬时归零/回弹保护）
+	lastCounters = map[string]*nicCounterState{}
 )
+
+const counterReboundActiveSamples = 30
+
+type counterTrackState struct {
+	value          uint64
+	rebound        uint64
+	reboundSamples int
+}
+
+func (s *counterTrackState) advance(current uint64) uint64 {
+	if current < s.value {
+		// 处理计数器瞬时归零/回绕/重置：保留跌落前的高水位，防止驱动重载或休眠唤醒后
+		// 恢复原累计值时把整机历史流量重复计入。
+		if s.value > s.rebound {
+			s.rebound = s.value
+		}
+		s.reboundSamples = 0
+		s.value = current
+		return 0
+	}
+
+	if s.rebound > 0 {
+		if current >= s.rebound {
+			// 计数器回弹到跌落前水位或更高：仅计入超出跌落前高水位的真实增量。
+			rebound := s.rebound
+			s.rebound = 0
+			s.reboundSamples = 0
+			s.value = current
+			return current - rebound
+		}
+		delta := current - s.value
+		s.value = current
+		if delta > 0 {
+			s.reboundSamples++
+			if s.reboundSamples >= counterReboundActiveSamples {
+				s.rebound = 0
+				s.reboundSamples = 0
+			}
+		}
+		return delta
+	}
+
+	delta := current - s.value
+	s.value = current
+	return delta
+}
+
+type nicCounterState struct {
+	tx counterTrackState
+	rx counterTrackState
+}
 
 func nowUnix() uint64 { return uint64(time.Now().Unix()) }
 
@@ -90,15 +141,7 @@ func ensureInitLocked() {
 	if staticCache == nil {
 		staticCache = make(map[string][]TrafficData)
 	}
-	if config.DataPreserveDay == 0 {
-		config.DataPreserveDay = DefaultDataPreserveDay
-	}
-	if config.DetectInterval == 0 {
-		config.DetectInterval = DefaultDetectInterval
-	}
-	if config.SaveInterval == 0 {
-		config.SaveInterval = DefaultSaveInterval
-	}
+	config = configOrDefault(config)
 }
 
 func loadFromFileLocked() error {
@@ -157,16 +200,22 @@ func saveToFileLocked() error {
 	return os.Rename(tmp, SaveFilePath)
 }
 
+// positiveDurationSeconds 回退不能表示正 Duration 的间隔（包括 NaN 和亚纳秒值）。
+func positiveDurationSeconds(v, fallback float64) (float64, time.Duration) {
+	d := time.Duration(v * float64(time.Second))
+	if !(v > 0) || d <= 0 {
+		v = fallback
+		d = time.Duration(v * float64(time.Second))
+	}
+	return v, d
+}
+
 func configOrDefault(c NetStaticConfig) NetStaticConfig {
-	if c.DataPreserveDay == 0 {
+	if c.DataPreserveDay <= 0 {
 		c.DataPreserveDay = DefaultDataPreserveDay
 	}
-	if c.DetectInterval == 0 {
-		c.DetectInterval = DefaultDetectInterval
-	}
-	if c.SaveInterval == 0 {
-		c.SaveInterval = DefaultSaveInterval
-	}
+	c.DetectInterval, _ = positiveDurationSeconds(c.DetectInterval, DefaultDetectInterval)
+	c.SaveInterval, _ = positiveDurationSeconds(c.SaveInterval, DefaultSaveInterval)
 	return c
 }
 
@@ -190,20 +239,16 @@ func purgeExpiredLocked() {
 	}
 }
 
-func safeDelta(cur, prev uint64) uint64 {
-	if cur >= prev {
-		return cur - prev
-	}
-	// 处理计数器回绕或重置，视为 0 增量
-	return 0
-}
-
 func sampleOnceLocked() {
 	ios, err := gnet.IOCounters(true)
 	if err != nil {
 		return
 	}
-	ts := nowUnix()
+	recordSampleLocked(ios, nowUnix())
+}
+
+func recordSampleLocked(ios []gnet.IOCountersStat, ts uint64) {
+	ensureInitLocked()
 	for _, io := range ios {
 		name := io.Name
 		// 仅监控指定网卡（当配置了 Nics 时）
@@ -213,17 +258,19 @@ func sampleOnceLocked() {
 		curTx := io.BytesSent
 		curRx := io.BytesRecv
 		prev, ok := lastCounters[name]
-		if ok {
-			dtx := safeDelta(curTx, prev.Tx)
-			drx := safeDelta(curRx, prev.Rx)
-			// 首次采样不记录
-			if dtx > 0 || drx > 0 {
-				staticCache[name] = append(staticCache[name], TrafficData{Timestamp: ts, Tx: dtx, Rx: drx})
-			} else {
-				// 即便为 0，也可以记录，但为了降低噪音与占用，这里忽略 0
+		if !ok {
+			// 首次采样仅建立基线，不记录增量
+			lastCounters[name] = &nicCounterState{
+				tx: counterTrackState{value: curTx},
+				rx: counterTrackState{value: curRx},
 			}
+			continue
 		}
-		lastCounters[name] = struct{ Tx, Rx uint64 }{Tx: curTx, Rx: curRx}
+		dtx := prev.tx.advance(curTx)
+		drx := prev.rx.advance(curRx)
+		if dtx > 0 || drx > 0 {
+			staticCache[name] = append(staticCache[name], TrafficData{Timestamp: ts, Tx: dtx, Rx: drx})
+		}
 	}
 }
 
@@ -245,17 +292,20 @@ func flushCacheLocked(ts uint64) {
 	staticCache = make(map[string][]TrafficData)
 }
 
-// startGoroutinesLocked 启动采集和保存的 goroutines（调用前必须已持有锁）
-func startGoroutinesLocked() {
+// startGoroutinesLocked 启动采集和保存的 goroutines（调用前必须已持有锁）。
+// 当前轮次的 detectTicker/saveTicker/stopCh 必须以参数传入并由 goroutine 捕获：
+// SetNewConfig()/Stop() 覆盖包级全局变量时，尚未退出的旧 goroutine 不会读到
+// 新一轮对象（数据竞态），且能凭本轮 stopCh 及时退出（不泄漏）。
+func startGoroutinesLocked(detect *time.Ticker, save *time.Ticker, stop chan struct{}) {
 	// 采集 goroutine
 	go func() {
 		for {
 			select {
-			case <-detectTicker.C:
+			case <-detect.C:
 				mu.Lock()
 				sampleOnceLocked()
 				mu.Unlock()
-			case <-stopCh:
+			case <-stop:
 				return
 			}
 		}
@@ -265,13 +315,13 @@ func startGoroutinesLocked() {
 	go func() {
 		for {
 			select {
-			case t := <-saveTicker.C:
+			case t := <-save.C:
 				mu.Lock()
 				flushCacheLocked(uint64(t.Unix()))
 				purgeExpiredLocked()
 				reportSave(saveToFileLocked())
 				mu.Unlock()
-			case <-stopCh:
+			case <-stop:
 				return
 			}
 		}
@@ -280,8 +330,10 @@ func startGoroutinesLocked() {
 
 // GetNetStatic 获取当前的所有流量统计数据
 func GetNetStatic() (*NetStatic, error) {
-	mu.RLock()
-	defer mu.RUnlock()
+	// ensureInitLocked 会惰性初始化并写入包级状态，读接口必须持写锁；
+	// 若用读锁，并发惰性初始化与写路径之间会构成数据竞态。
+	mu.Lock()
+	defer mu.Unlock()
 	ensureInitLocked()
 	// 合并 store + cache（cache 不合并为单点，直接以原样返回临时视图）
 	merged := NetStatic{Interfaces: map[string][]TrafficData{}, Config: configOrDefault(config)}
@@ -298,11 +350,13 @@ func GetNetStatic() (*NetStatic, error) {
 
 // StartOrContinue 开始或继续流量统计
 func StartOrContinue() error {
+	mu.Lock()
+	defer mu.Unlock()
+	// running 检查必须在锁内：否则并发调用都可能在锁外读到 false，
+	// 重复创建 ticker 与 goroutines
 	if running {
 		return nil
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	ensureInitLocked()
 	// 读取历史
 	if err := loadFromFileLocked(); err != nil {
@@ -310,13 +364,15 @@ func StartOrContinue() error {
 	}
 	warnNotWritable()
 	// 启动 ticker
-	detectTicker = time.NewTicker(time.Duration(config.DetectInterval * float64(time.Second)))
-	saveTicker = time.NewTicker(time.Duration(config.SaveInterval * float64(time.Second)))
+	_, detectInterval := positiveDurationSeconds(config.DetectInterval, DefaultDetectInterval)
+	_, saveInterval := positiveDurationSeconds(config.SaveInterval, DefaultSaveInterval)
+	detectTicker = time.NewTicker(detectInterval)
+	saveTicker = time.NewTicker(saveInterval)
 	stopCh = make(chan struct{})
 	running = true
 
 	// 启动 goroutines
-	startGoroutinesLocked()
+	startGoroutinesLocked(detectTicker, saveTicker, stopCh)
 	return nil
 }
 
@@ -327,7 +383,7 @@ func Clear() error {
 	ensureInitLocked()
 	store.Interfaces = make(map[string][]TrafficData)
 	staticCache = make(map[string][]TrafficData)
-	lastCounters = map[string]struct{ Tx, Rx uint64 }{}
+	lastCounters = map[string]*nicCounterState{}
 	// 不落盘，等下次保存或停止时写
 	return nil
 }
@@ -357,8 +413,8 @@ func Stop() error {
 
 // GetNetStaticBetween 获取指定时间段内的流量统计数据，start和end为unix时间戳
 func GetNetStaticBetween(start, end uint64) (*NetStatic, error) {
-	mu.RLock()
-	defer mu.RUnlock()
+	mu.Lock()
+	defer mu.Unlock()
 	ensureInitLocked()
 	res := NetStatic{Interfaces: map[string][]TrafficData{}, Config: configOrDefault(config)}
 	inRange := func(ts uint64) bool { return (start == 0 || ts >= start) && (end == 0 || ts <= end) }
@@ -386,8 +442,8 @@ func GetNetStaticBetween(start, end uint64) (*NetStatic, error) {
 
 // GetTotalTraffic 获取总流量统计数据, key为网卡名称, value为对应的流量数据总和
 func GetTotalTraffic() (map[string]TrafficData, error) {
-	mu.RLock()
-	defer mu.RUnlock()
+	mu.Lock()
+	defer mu.Unlock()
 	ensureInitLocked()
 	res := map[string]TrafficData{}
 	add := func(name string, tx, rx uint64) {
@@ -417,8 +473,8 @@ func GetTotalTraffic() (map[string]TrafficData, error) {
 
 // GetTotalTrafficBetween 获取指定时间段内的总流量统计数据，start和end为unix时间戳
 func GetTotalTrafficBetween(start, end uint64) (map[string]TrafficData, error) {
-	mu.RLock()
-	defer mu.RUnlock()
+	mu.Lock()
+	defer mu.Unlock()
 	ensureInitLocked()
 	res := map[string]TrafficData{}
 	inRange := func(ts uint64) bool { return (start == 0 || ts >= start) && (end == 0 || ts <= end) }
@@ -455,19 +511,19 @@ func GetTotalTrafficBetween(start, end uint64) (map[string]TrafficData, error) {
 	return res, nil
 }
 
-// SetNewConfig 设置新的配置，config中的值如果为0则表示不修改对应的配置项
+// SetNewConfig 设置新的配置，config 中非正或不能表示正 Duration 的间隔表示不修改对应配置项。
 func SetNewConfig(newCfg NetStaticConfig) error {
 	mu.Lock()
 	defer mu.Unlock()
 	ensureInitLocked()
-	// 合并新配置
-	if newCfg.DataPreserveDay != 0 {
+	// 合并新配置；无效字段不写入持久化配置，0 保持原有哨兵语义。
+	if newCfg.DataPreserveDay > 0 {
 		store.Config.DataPreserveDay = newCfg.DataPreserveDay
 	}
-	if newCfg.DetectInterval != 0 {
+	if newCfg.DetectInterval > 0 && time.Duration(newCfg.DetectInterval*float64(time.Second)) > 0 {
 		store.Config.DetectInterval = newCfg.DetectInterval
 	}
-	if newCfg.SaveInterval != 0 {
+	if newCfg.SaveInterval > 0 && time.Duration(newCfg.SaveInterval*float64(time.Second)) > 0 {
 		store.Config.SaveInterval = newCfg.SaveInterval
 	}
 	// Nics: nil 表示不修改；非 nil 则更新（空切片表示监控所有网卡）
@@ -493,12 +549,14 @@ func SetNewConfig(newCfg NetStaticConfig) error {
 		close(stopCh)
 
 		// 重新创建 ticker 和 channel
-		detectTicker = time.NewTicker(time.Duration(cfg.DetectInterval * float64(time.Second)))
-		saveTicker = time.NewTicker(time.Duration(cfg.SaveInterval * float64(time.Second)))
+		_, detectInterval := positiveDurationSeconds(cfg.DetectInterval, DefaultDetectInterval)
+		_, saveInterval := positiveDurationSeconds(cfg.SaveInterval, DefaultSaveInterval)
+		detectTicker = time.NewTicker(detectInterval)
+		saveTicker = time.NewTicker(saveInterval)
 		stopCh = make(chan struct{})
 
 		// 重新启动 goroutines
-		startGoroutinesLocked()
+		startGoroutinesLocked(detectTicker, saveTicker, stopCh)
 
 		// 当配置了指定网卡白名单时，清理不在白名单内的缓存与上次计数，避免无用数据积累
 		if len(cfg.Nics) > 0 {
