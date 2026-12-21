@@ -34,12 +34,13 @@ Agent 启动时及之后每 6 小时检查更新，只在当前 `主.次` 版本
 
 版本号以仓库根目录的 `VERSION` 文件为准，主控发布脚本据此构建并内置安装包。
 
-## Rust 精简版
+## Rust 版
 
 `install.sh --install-variant rust` 改装 [komari-agent-rs](https://github.com/wugan666/komari-agent-rs)：
-仅 Linux，只做指标、基础信息与 Ping，没有远程终端/命令/文件管理，常驻内存约 4 MB。
-服务名、目录、参数与 Go 版相同，去掉该参数重装即换回 Go 版。控制器的 `/download/agent`
-同时托管 `komari-agent-rs-linux-*` 与 `VERSION-rs`；Rust 版只从自己的 GitHub Release 自更新。
+仅 Linux，功能与 Go 版一致（含远程终端、命令、文件管理），常驻内存约 4–6 MB。
+服务名、目录、参数、`net_static.json` 与 Go 版相同，去掉该参数重装即换回 Go 版。控制器的
+`/download/agent` 同时托管 `komari-agent-rs-linux-*` 与 `VERSION-rs`，Rust 版优先从这里更新，
+面板「升级 Agent」对 0.2.0 起的 Rust 版同样有效。
 
 ## 同机多个 Agent
 
