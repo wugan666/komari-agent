@@ -41,6 +41,36 @@ func CpuUsage() float64 {
 	return 0.0
 }
 
+var stealSample struct {
+	sync.Mutex
+	steal, total float64
+}
+
+// CpuSteal returns the share of CPU time since the previous call that the
+// hypervisor gave to other guests, in percent. It is nil on the first call and
+// on systems that do not account for it.
+func CpuSteal() *float64 {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	times, err := cpu.Times(false)
+	if err != nil || len(times) == 0 {
+		return nil
+	}
+	t := times[0]
+	total := t.User + t.Nice + t.System + t.Idle + t.Iowait + t.Irq + t.Softirq + t.Steal
+	last := &stealSample
+	last.Lock()
+	defer last.Unlock()
+	prevSteal, prevTotal := last.steal, last.total
+	last.steal, last.total = t.Steal, total
+	if prevTotal == 0 || total <= prevTotal {
+		return nil
+	}
+	pct := min(max((t.Steal-prevSteal)/(total-prevTotal)*100, 0), 100)
+	return &pct
+}
+
 func Cpu() CpuInfo {
 	cpuinfo := CpuStaticInfo()
 	cpuinfo.CPUUsage = CpuUsage()
