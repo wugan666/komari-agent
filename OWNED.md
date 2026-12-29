@@ -129,3 +129,22 @@ MIT 许可证及上游版权声明保持不变。
 用途是手机客户端的 tmux 可视化面板。借用 meta 帧是因为主控只转发被控端发出的 heartbeat / meta，
 所以主控不用改；能发控制帧的一方本来就能向 PTY 输入任意命令，这里不增加权限。实现在 `terminal/tmux.go`，
 Windows 不支持。Rust 版（`src/tmux.rs`）行为一致。
+
+## 终端里启动的进程不随被控端重启结束
+
+systemd 在服务的主进程退出时会清掉这个服务 cgroup 里剩下的所有进程，终端的 shell 又是被控端的子进程，
+所以以前被控端每次重启或自更新，在终端里启动的 tmux 服务、nohup 的任务都会被一并结束（sshd 没有这个
+问题，因为每个登录会话在自己的 scope 里）。现在 shell 启动前先通过 `busctl` 调 systemd 的
+`StartTransientUnit`，把自己登记成独立的 `komari-terminal-<随机>.scope` 再 exec 成真正的 shell（PID 不变）；
+`tmux` 指令里可能启动 tmux 服务的命令（`new-session`、`start-server`）同样处理。scope 里的进程全部退出后由
+systemd 自动回收；被控端退出时还开着的 shell 靠终端挂断（SIGHUP）退出，和断开 SSH 一样。
+
+- 只在 Linux、并且被控端本身是 systemd 服务的进程时生效；任何一步失败都照常启动 shell，行为和以前一样。
+- root 登记到系统管理器。以普通用户运行的系统服务（用 sudo 执行安装脚本时会这样）只能登记到用户管理器，
+  而它在该用户最后一个登录会话结束时会连同里面的进程一起停掉，所以只有执行过
+  `loginctl enable-linger <用户名>` 才登记，否则保持原样。`systemctl --user` 的用户服务直接登记。
+- 升级到带这项改动的版本的那一次重启，仍会结束旧版本终端里启动的进程（它们还在服务的 cgroup 里）。
+
+实现在 `terminal/scope_linux.go`；`terminal/scope_linux_test.go` 里的 `TestTerminalSurvivesServiceStop`
+在有 root 和 systemd 的机器上用临时服务跑真实场景（终端里启动、`tmux` 指令启动、不登记的对照组、终端挂断）。
+Rust 版（`src/scope.rs`）行为一致。

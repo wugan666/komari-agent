@@ -119,7 +119,7 @@ func runTmux(id string, args []string) tmuxReply {
 
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := tmuxCommand(ctx, path, args)
 	cmd.Env = tmuxEnv()
 	// 命令行客户端的工作目录是 new-session / new-window 的默认起始目录：用家目录，
 	// 而不是被控端自己的安装目录。
@@ -151,6 +151,28 @@ func runTmux(id string, args []string) tmuxReply {
 		}
 	}
 	return reply
+}
+
+// tmuxCommand 构造要执行的命令。可能启动 tmux 服务的命令（new-session、start-server）先登记成独立的
+// scope：否则这个服务算在被控端的 systemd 服务里，被控端重启时会被一并结束（见 scope_linux.go）。
+func tmuxCommand(ctx context.Context, path string, args []string) *exec.Cmd {
+	if tmuxMayStartServer(args) {
+		if prelude := scopePrelude(); prelude != "" {
+			shArgs := append([]string{"-c", prelude + `exec "$@"`, "komari-scope", path}, args...)
+			return exec.CommandContext(ctx, "/bin/sh", shArgs...)
+		}
+	}
+	return exec.CommandContext(ctx, path, args...)
+}
+
+func tmuxMayStartServer(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "new-session", "new", "start-server", "start":
+			return true
+		}
+	}
+	return false
 }
 
 func (s *terminalSession) handleTmux(cmd controlMessage) {

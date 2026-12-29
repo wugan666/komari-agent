@@ -111,7 +111,8 @@ const motdShellPrelude = "for f in /etc/update-motd.d/*; do [ -e \"$f\" ] && [ -
 
 func buildMotdShellCommand(shell string, args ...string) *exec.Cmd {
 	cmdArgs := make([]string, 0, 3+len(args))
-	cmdArgs = append(cmdArgs, "-c", motdShellPrelude, "komari-motd", shell)
+	// scopePrelude：在 systemd 服务里时先把 shell 登记成独立的 scope，见 scope_linux.go
+	cmdArgs = append(cmdArgs, "-c", scopePrelude()+motdShellPrelude, "komari-motd", shell)
 	cmdArgs = append(cmdArgs, args...)
 	return exec.Command("/bin/sh", cmdArgs...)
 }
