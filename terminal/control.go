@@ -26,6 +26,7 @@ const (
 	controlTypeTerminate = "terminate"
 	controlTypeAbort     = "abort"
 	controlTypeMeta      = "meta"
+	controlTypeTmux      = "tmux"
 )
 
 // TerminalMeta 描述终端会话的进程级遥测与工作目录元信息。
@@ -37,6 +38,10 @@ type TerminalMeta struct {
 	FgProcess        string `json:"fg_process,omitempty"`
 	Cwd              string `json:"cwd,omitempty"`
 	ShellIntegration bool   `json:"shell_integration"`
+	// Tty 是 PTY 从设备路径（/dev/pts/N）：客户端用它在 tmux list-clients 里认出自己。
+	Tty string `json:"tty,omitempty"`
+	// TmuxRPC 表示本被控端接受 tmux 控制消息（见 tmux.go）。
+	TmuxRPC bool `json:"tmux_rpc,omitempty"`
 }
 
 // controlMessage 是双向控制消息的统一结构：未知字段忽略，未知 type 忽略。
@@ -46,6 +51,7 @@ type controlMessage struct {
 	Cols  int           `json:"cols,omitempty"`
 	Rows  int           `json:"rows,omitempty"`
 	Input string        `json:"input,omitempty"`
+	Args  []string      `json:"args,omitempty"`
 	Meta  *TerminalMeta `json:"meta,omitempty"`
 }
 

@@ -119,3 +119,13 @@ MIT 许可证及上游版权声明保持不变。
 `HOST_PROC` 与 `--memory-include-cache` 同时使用时，保留原 gopsutil 的宿主机内存读取路径，
 避免合并 meminfo 读取改变统计来源。该组合沿用原 RAM/Swap 读取；其余采样性能优化保持生效。
 新增隔离 HOST_PROC 固定 meminfo 回归测试，检查总内存、已用内存和报告模式，monitoring race 及全量测试通过。
+
+## 终端里的 tmux 指令
+
+终端会话的控制通道多接受一种消息 `{"type":"tmux","id":"…","args":[…]}`：被控端直接执行
+`tmux <args>`（不经过 shell，5 秒超时，输出上限 128 KiB，同时最多 4 个），结果放在 meta 帧的
+`tmux{id, code, out, err}` 里带回；`code` 为 -1 表示 tmux 没能运行。meta 另外带 `tty`（Linux 上的
+`/dev/pts/N`）和 `tmux_rpc: true`，客户端据此判断终端有没有接入 tmux、被控端支不支持这条指令。
+用途是手机客户端的 tmux 可视化面板。借用 meta 帧是因为主控只转发被控端发出的 heartbeat / meta，
+所以主控不用改；能发控制帧的一方本来就能向 PTY 输入任意命令，这里不增加权限。实现在 `terminal/tmux.go`，
+Windows 不支持。Rust 版（`src/tmux.rs`）行为一致。

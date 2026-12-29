@@ -358,6 +358,9 @@ func (s *terminalSession) handleInput(conn *websocket.Conn) {
 			if cmd.ID != "" {
 				_ = s.writeJSON(conn, controlMessage{Type: controlTypeHeartbeat, ID: cmd.ID})
 			}
+		case controlTypeTmux:
+			s.markBrowserActive()
+			s.handleTmux(cmd)
 		}
 		// 未知控制消息按前向兼容忽略，绝不写进 PTY。
 	}
@@ -426,10 +429,12 @@ func (s *terminalSession) triggerMeta(force bool) {
 }
 
 func (s *terminalSession) collectMeta() TerminalMeta {
+	meta := s.baseMeta
 	if inspector, ok := s.term.(metaInspector); ok {
-		return inspector.InspectMeta()
+		meta = inspector.InspectMeta()
 	}
-	return s.baseMeta
+	meta.TmuxRPC = tmuxSupported
+	return meta
 }
 
 func (s *terminalSession) sendMetaIfNeeded(force bool, lastSent *TerminalMeta, hasSent *bool) {

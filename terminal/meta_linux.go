@@ -47,10 +47,18 @@ func (t *unixTerminal) InspectMeta() TerminalMeta {
 		if rawConn, err := t.tty.SyscallConn(); err == nil {
 			var pgid int
 			var ioctlErr error
+			var ptn uint32
+			var ptnErr error
 			if ctrlErr := rawConn.Control(func(fd uintptr) {
 				pgid, ioctlErr = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP)
-			}); ctrlErr == nil && ioctlErr == nil && pgid > 0 {
-				fgPID = pgid
+				ptn, ptnErr = unix.IoctlGetUint32(int(fd), unix.TIOCGPTN)
+			}); ctrlErr == nil {
+				if ioctlErr == nil && pgid > 0 {
+					fgPID = pgid
+				}
+				if ptnErr == nil {
+					meta.Tty = fmt.Sprintf("/dev/pts/%d", ptn)
+				}
 			}
 		}
 	}
